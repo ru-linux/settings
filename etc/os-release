@@ -1,0 +1,10 @@
+NAME="ru-linux"
+PRETTY_NAME="ru-linux"
+ID=ru-linux
+BUILD_ID=rolling
+ANSI_COLOR="1;34"
+HOME_URL="https://github.com/ru-linux"
+DOCUMENTATION_URL="https://github.com/ru-linux/settings"
+SUPPORT_URL="https://github.com/ru-linux/settings/issues"
+BUG_REPORT_URL="https://github.com/ru-linux/settings/issues"
+LOGO=ru-linux

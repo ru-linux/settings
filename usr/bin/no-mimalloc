@@ -1,0 +1,187 @@
+#!/bin/sh
+# no-mimalloc — запуск программы в обход глобального аллокатора mimalloc.
+#
+# В ru-linux /etc/ld.so.preload содержит /usr/lib/libmimalloc.so, и
+# динамический загрузчик glibc (elf/rtld.c) читает этот файл БЕЗУСЛОВНО
+# для каждого процесса: ни переменная окружения, ни опция ld.so не
+# отключают его. Поэтому единственный корректный способ запустить программу
+# со стандартным аллокатором glibc — показать ей другой /etc/ld.so.preload.
+#
+# Механика (без изменения общего файла и без влияния на другие процессы):
+#   1. Создаётся приватное пространство имён монтирования (unshare --mount),
+#      в нём /etc/ld.so.preload перекрывается bind-монтированием /dev/null.
+#      Пустой файл = пустой список предзагрузки, rtld не грузит mimalloc.
+#   2. root: достаточно одного mount namespace.
+#      Обычный пользователь: mount namespace создаётся внутри user namespace
+#      (--map-root-user), после bind-монтирования запускается вложенный user
+#      namespace (--map-user/--map-group), который возвращает исходные
+#      UID/GID. Целевая программа работает под пользователем без каких-либо
+#      capabilities (execve под ненулевым UID сбрасывает их).
+#   3. Управление передаётся целевой команде через exec "$@" — без
+#      промежуточных процессов, код возврата и сигналы идут напрямую.
+#   Записи libmimalloc* дополнительно удаляются из LD_PRELOAD.
+#
+# Ограничения: для обычного пользователя нужны непривилегированные user
+# namespaces (их же требует контейнер Steam/pressure-vessel); setuid-программы
+# внутри не повышают привилегии; дополнительные группы видны как 65534
+# (overflow GID), но права доступа (video, audio, input) проверяются ядром
+# по настоящим GID и продолжают работать.
+#
+# Совместимость: чистый POSIX sh (dash), без башизмов. Внешние утилиты:
+# id (chimerautils, только POSIX-флаги -u/-g), unshare и mount (util-linux
+# >= 2.38 — нужны --map-user/--map-group; util-linux уже зависимость
+# dinit-chimera).
+
+set -eu
+
+PROG=no-mimalloc
+PRELOAD_FILE=/etc/ld.so.preload
+
+die() {
+    printf '%s: %s\n' "$PROG" "$1" >&2
+    exit "${2:-1}"
+}
+
+usage() {
+    cat <<EOF
+Usage: $PROG [--] COMMAND [ARGUMENT...]
+
+Run COMMAND with the standard glibc allocator instead of the global mimalloc
+preloaded through $PRELOAD_FILE. The file is hidden only for COMMAND and its
+children, inside a private mount namespace; the rest of the system is not
+affected.
+
+Options:
+  -h, --help    show this help and exit
+
+Exit status is the exit status of COMMAND; 127 if COMMAND is not found.
+EOF
+}
+
+# Удаляет libmimalloc* из LD_PRELOAD. ld.so принимает в качестве
+# разделителей пробелы и двоеточия; пустые элементы пропускаются.
+strip_ld_preload() {
+    [ -n "${LD_PRELOAD:-}" ] || return 0
+    _kept=
+    _saved_ifs=$IFS
+    IFS=': '
+    set -f
+    for _lib in $LD_PRELOAD; do
+        case $_lib in
+            '' | *libmimalloc*) ;;
+            *) _kept=${_kept:+$_kept:}$_lib ;;
+        esac
+    done
+    set +f
+    IFS=$_saved_ifs
+    if [ -n "$_kept" ]; then
+        LD_PRELOAD=$_kept
+        export LD_PRELOAD
+    else
+        unset LD_PRELOAD
+    fi
+}
+
+# Скрывает /etc/ld.so.preload внутри текущего (уже приватного) mount namespace.
+mask_preload() {
+    mount --bind /dev/null "$PRELOAD_FILE" ||
+        die "cannot bind-mount /dev/null over $PRELOAD_FILE"
+}
+
+# Читает однострочный параметр ядра из /proc/sys (пусто, если его нет).
+# read — встроенная команда sh: без fork/exec внешнего cat.
+read_sysctl() {
+    _val=
+    if [ -r "$1" ]; then
+        IFS= read -r _val <"$1" || :
+    fi
+}
+
+# Проверка, что ядро разрешает непривилегированные user namespaces.
+check_userns() {
+    read_sysctl /proc/sys/user/max_user_namespaces
+    if [ "$_val" = 0 ]; then
+        die "user namespaces are disabled (user.max_user_namespaces = 0)"
+    fi
+    read_sysctl /proc/sys/kernel/unprivileged_userns_clone
+    if [ "$_val" = 0 ]; then
+        die "unprivileged user namespaces are disabled (kernel.unprivileged_userns_clone = 0)"
+    fi
+}
+
+# Внутренние стадии: скрипт перезапускает сам себя внутри новых namespace.
+# Переменная NO_MIMALLOC_STAGE удаляется перед запуском целевой команды.
+case ${NO_MIMALLOC_STAGE:-} in
+    root)
+        unset NO_MIMALLOC_STAGE
+        mask_preload
+        exec "$@"
+        ;;
+    user)
+        mask_preload
+        _uid=${NO_MIMALLOC_UID:?}
+        _gid=${NO_MIMALLOC_GID:?}
+        unset NO_MIMALLOC_UID NO_MIMALLOC_GID
+        NO_MIMALLOC_STAGE='exec'
+        export NO_MIMALLOC_STAGE
+        exec unshare --user --map-user="$_uid" --map-group="$_gid" \
+            -- /bin/sh "$0" "$@"
+        ;;
+    exec)
+        unset NO_MIMALLOC_STAGE
+        exec "$@"
+        ;;
+    '') ;;
+    *)
+        die "invalid internal stage: $NO_MIMALLOC_STAGE"
+        ;;
+esac
+
+# Разбор аргументов.
+if [ "$#" -eq 0 ]; then
+    usage >&2
+    exit 2
+fi
+case $1 in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    --)
+        shift
+        [ "$#" -gt 0 ] || die "missing COMMAND" 2
+        ;;
+    -*)
+        die "unknown option: $1 (see '$PROG --help')" 2
+        ;;
+    *) ;;
+esac
+
+command -v "$1" >/dev/null 2>&1 || die "command not found: $1" 127
+
+strip_ld_preload
+
+# Предзагрузка не настроена (нет файла или он пуст) — обходить нечего.
+if [ ! -s "$PRELOAD_FILE" ]; then
+    exec "$@"
+fi
+
+command -v unshare >/dev/null 2>&1 || die "unshare (util-linux) is required"
+command -v mount >/dev/null 2>&1 || die "mount (util-linux) is required"
+
+_uid=$(id -u) || die "cannot determine the current user ID"
+_gid=$(id -g) || die "cannot determine the current group ID"
+
+if [ "$_uid" -eq 0 ]; then
+    NO_MIMALLOC_STAGE='root'
+    export NO_MIMALLOC_STAGE
+    exec unshare --mount --propagation private -- /bin/sh "$0" "$@"
+fi
+
+check_userns
+NO_MIMALLOC_STAGE='user'
+NO_MIMALLOC_UID=$_uid
+NO_MIMALLOC_GID=$_gid
+export NO_MIMALLOC_STAGE NO_MIMALLOC_UID NO_MIMALLOC_GID
+exec unshare --user --map-root-user --mount --propagation private \
+    -- /bin/sh "$0" "$@"

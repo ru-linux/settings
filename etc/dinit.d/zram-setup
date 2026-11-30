@@ -1,0 +1,17 @@
+# ru-linux: сжатый своп ZRAM (zstd) на /dev/zram0.
+#
+# Параметры: /etc/dinit.d/config/zram.conf. Служба включена ссылкой
+# /etc/dinit.d/boot.d/zram-setup: служба boot (dinit-chimera) запускает
+# содержимое boot.d параллельно с остальной загрузкой, поэтому ZRAM
+# поднимается сразу после early-prepare.target (смонтированы /proc, /sys,
+# /dev, выставлено окружение early-env) и не задерживает монтирование ФС.
+# before: login.target — своп готов до входа пользователя в сессию.
+#
+# Не включайте одновременно zram-device@zram0 из dinit-chimera: скрипт
+# увидит уже активный /dev/zram0 и ничего не будет делать.
+
+type = scripted
+command = /etc/dinit.d/scripts/zram-setup.sh start
+stop-command = /etc/dinit.d/scripts/zram-setup.sh stop
+depends-on: early-prepare.target
+before: login.target
