@@ -1,0 +1,18 @@
+# ru-linux: репозитории пакетов для apk-tools v3 (ru-linux/apk-tools).
+#
+# Индексы формата v3 (Packages.adb) подписаны ключами из /etc/apk/keys.
+# Строка "v3 URL компоненты..." раскрывается в отдельный репозиторий на
+# каждый компонент; apk добавляет к нему архитектуру базы (APK_ARCH):
+#   https://repo.ru-linux.ru/x86-64-v3/base/x86_64/Packages.adb
+#   https://repo.ru-linux.ru/x86-64-v3/core/x86_64/Packages.adb
+#   https://repo.ru-linux.ru/x86-64-v3/desktop/x86_64/Packages.adb
+# Компоненты совпадают с группами рецептов ru-linux/recipes (base, core,
+# desktop); ветка x86-64-v3 — пакеты, собранные профилем server-v3.
+#
+# set -default не перезаписывает уже заданную переменную, поэтому зеркало
+# можно подменить без правки файла, например при бутстрапе образа:
+#   apk --repository-config 'set ru_linux_mirror=file:///srv/ru-linux' ...
+# (--repository-config разбирается раньше /etc/apk/repositories).
+set -default ru_linux_mirror=https://repo.ru-linux.ru
+set -default ru_linux_branch=x86-64-v3
+v3 ${ru_linux_mirror}/${ru_linux_branch} base core desktop
