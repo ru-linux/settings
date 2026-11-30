@@ -1,0 +1,13 @@
+# ru-linux/settings — overlay корня ОС (boot/, etc/, usr/) + проверки в tools/.
+# В пакет ru-linux-base-settings попадают только boot/, etc/ и usr/;
+# всё ниже — локальные артефакты проверок, которые не должны попасть в Git.
+
+# Python (tools/validate_settings.py и его тесты)
+__pycache__/
+*.py[cod]
+
+# Временные файлы редакторов и сборки обвязки tools/tests/limine-conf-check.c
+*.o
+*.tmp
+*.swp
+*~
